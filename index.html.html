@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>即時天氣提醒與建議</title>
+    <!-- 載入 Tailwind CSS CDN，用於美觀的響應式設計 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* 設置 Inter 字體和背景 */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fb;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .weather-card {
+            max-width: 480px;
+            width: 100%;
+            background: white;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+            border-radius: 1.5rem;
+        }
+        .advice-box {
+            border-left: 5px solid;
+            /* 調整 advice-box 內的文字顏色為根據邊框色設定 */
+            color: inherit; 
+        }
+    </style>
+    <script>
+        // Tailwind 顏色配置
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'primary-blue': '#1e40af',
+                        'rainy': '#3b82f6',
+                        'sunny': '#f59e0b',
+                        'cloudy': '#9ca3af',
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body>
+
+<div class="weather-card p-6 sm:p-8 mt-10">
+    <h1 class="text-3xl font-bold text-center text-primary-blue mb-6">☔ 天氣與隨身提醒 ☀️</h1>
+    <p class="text-center text-gray-500 mb-8">
+        點擊下方按鈕，App 將會獲取您的即時位置並查詢天氣。
+    </p>
+
+    <button id="checkWeatherBtn" class="w-full bg-primary-blue hover:bg-blue-700 text-white font-semibold py-3 px-6 rounded-xl transition duration-300 transform hover:scale-[1.01] shadow-lg">
+        偵測天氣並獲取提醒
+    </button>
+
+    <div id="loadingIndicator" class="hidden text-center mt-6">
+        <div class="animate-spin inline-block w-6 h-6 border-4 border-primary-blue border-t-transparent rounded-full"></div>
+        <p class="text-primary-blue mt-2">正在獲取位置並查詢天氣數據...</p>
+    </div>
+
+    <div id="resultContainer" class="mt-8 p-4 bg-gray-50 rounded-lg hidden">
+        <h2 class="text-xl font-bold text-gray-800 mb-4 border-b pb-2">📍 即時天氣報告</h2>
+        
+        <!-- 天氣資訊顯示區 -->
+        <div class="space-y-3">
+            <p><span class="font-medium text-gray-600">地點：</span> <span id="locationText" class="text-gray-900 font-semibold">...</span></p>
+            <p><span class="font-medium text-gray-600">狀況：</span> <span id="conditionText" class="text-gray-900 font-semibold">...</span></p>
+            <p><span class="font-medium text-gray-600">溫度：</span> <span id="tempText" class="text-gray-900 font-semibold">...</span></p>
+            <p><span class="font-medium text-gray-600">降雨機率：</span> <span id="precipText" class="text-gray-900 font-semibold">...</span></p>
+        </div>
+
+        <!-- 建議提醒區 -->
+        <div id="adviceBox" class="advice-box p-4 mt-6 rounded-lg font-medium transition duration-500">
+            <h3 class="text-lg font-bold mb-2">💡 您的隨身建議</h3>
+            <p id="adviceText">根據當前天氣狀況，您可能需要...</p>
+        </div>
+    </div>
+    
+    <div id="messageBox" class="mt-8 p-4 rounded-lg hidden" role="alert">
+        <p id="messageText" class="text-sm font-medium"></p>
+    </div>
+
+</div>
+
+<script type="module">
+    // 由於我們在 Canvas 環境中，API Key 會在 runtime 注入
+    const apiKey = ""; 
+
+    // UI 元素獲取
+    const checkWeatherBtn = document.getElementById('checkWeatherBtn');
+    const loadingIndicator = document.getElementById('loadingIndicator');
+    const resultContainer = document.getElementById('resultContainer');
+    const messageBox = document.getElementById('messageBox');
+    const messageText = document.getElementById('messageText');
+    const locationText = document.getElementById('locationText');
+    const conditionText = document.getElementById('conditionText');
+    const tempText = document.getElementById('tempText');
+    const precipText = document.getElementById('precipText');
+    const adviceBox = document.getElementById('adviceBox');
+    const adviceText = document.getElementById('adviceText');
+
+    // API 基礎設置
+    const MODEL_NAME = 'gemini-2.5-flash-preview-09-2025';
+    const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${apiKey}`;
+
+    /**
+     * 顯示系統訊息（取代 alert()）
+     * @param {string} message 訊息內容
+     * @param {string} type 訊息類型 ('success', 'error', 'warning')
+     */
+    function showMessage(message, type = 'error') {
+        resultContainer.classList.add('hidden');
+        messageBox.classList.remove('hidden', 'bg-red-100', 'text-red-800', 'bg-green-100', 'text-green-800', 'bg-yellow-100', 'text-yellow-800');
+        messageBox.classList.add('p-4');
+        
+        // 根據類型添加 Tailwind 樣式
+        if (type === 'error') {
+            messageBox.classList.add('bg-red-100', 'text-red-800');
+        } else if (type === 'success') {
+            messageBox.classList.add('bg-green-100', 'text-green-800');
+        } else if (type === 'warning') {
+            messageBox.classList.add('bg-yellow-100', 'text-yellow-800');
+        }
+        
+        messageText.textContent = message;
+    }
+
+    /**
+     * 取得使用者的地理位置 (經緯度)
+     * @returns {Promise<string>} 包含經緯度名稱的字串 (例如: "lat:23.5, lon:120.9")
+     */
+    function getLocation() {
+        return new Promise((resolve, reject) => {
+            if (!navigator.geolocation) {
+                return reject(new Error('瀏覽器不支持地理位置功能。'));
+            }
+
+            navigator.geolocation.getCurrentPosition(
+                (position) => {
+                    const lat = position.coords.latitude;
+                    const lon = position.coords.longitude;
+                    // 將經緯度傳遞給 LLM，讓 Google Search 處理地理編碼和天氣查詢。
+                    resolve(`lat:${lat}, lon:${lon}`);
+                },
+                (error) => {
+                    let errorMessage;
+                    // 處理常見的地理位置錯誤
+                    switch(error.code) {
+                        case error.PERMISSION_DENIED:
+                            errorMessage = "您拒絕了地理位置請求。請允許存取以便查詢天氣。";
+                            break;
+                        case error.POSITION_UNAVAILABLE:
+                            errorMessage = "地理位置資訊無法取得。";
+                            break;
+                        case error.TIMEOUT:
+                            errorMessage = "獲取地理位置超時。";
+                            break;
+                        default:
+                            errorMessage = `獲取地理位置發生未知錯誤 (${error.message})`;
+                    }
+                    reject(new Error(errorMessage));
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        });
+    }
+
+    /**
+     * 根據位置字串向 Gemini API 查詢天氣數據
+     * @param {string} locationString 地理位置字串 (e.g., "lat:23.5, lon:120.9")
+     */
+    async function fetchWeather(locationString) {
+        const userQuery = `請提供 ${locationString} 的當前天氣狀況、氣溫和降雨機率。`;
+        
+        // 系統提示詞要求模型使用 Google Search 並以 JSON 格式輸出
+        const systemPrompt = "您是一個專業的天氣數據提取器。分析 Google Search 的結果，並以繁體中文輸出 ONLY 一個精簡的 JSON 物件。請勿包含任何額外的文字或解釋。";
+
+        const payload = {
+            contents: [{ parts: [{ text: userQuery }] }],
+            tools: [{ "google_search": {} }],
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            generationConfig: {
+                responseMimeType: "application/json",
+                responseSchema: {
+                    type: "OBJECT",
+                    properties: {
+                        condition_zh: { type: "STRING", description: "天氣狀況 (例如: 晴朗、多雲、小雨)" },
+                        temp_c: { type: "STRING", description: "溫度 (攝氏，例如: 28°C)" },
+                        precipitation_chance: { type: "STRING", description: "降雨機率 (百分比，例如: 40%)" },
+                        location: { type: "STRING", description: "地點名稱 (例如: 台北市)" }
+                    },
+                    required: ["condition_zh", "temp_c", "precipitation_chance", "location"]
+                }
+            }
+        };
+
+        const maxRetries = 3;
+        let delay = 1000;
+        
+        for (let i = 0; i < maxRetries; i++) {
+            try {
+                const response = await fetch(API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP 錯誤! 狀態碼: ${response.status}`);
+                }
+
+                const result = await response.json();
+                
+                // 檢查並解析 JSON
+                const jsonString = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!jsonString) {
+                    throw new Error("API 回應中缺少 JSON 數據。");
+                }
+                
+                return JSON.parse(jsonString);
+
+            } catch (error) {
+                console.error(`API 查詢失敗 (重試 ${i + 1}/${maxRetries}):`, error);
+                if (i < maxRetries - 1) {
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay *= 2; // 指數退避
+                } else {
+                    throw new Error(`天氣查詢失敗: ${error.message}`);
+                }
+            }
+        }
+    }
+
+    /**
+     * 根據天氣數據生成隨身建議
+     * @param {Object} weatherData 天氣數據物件
+     */
+    function generateAdvice(weatherData) {
+        let advice = "今天的天氣很穩定，建議您穿著舒適，享受美好的一天。";
+        let color = 'border-cloudy bg-cloudy/10 text-gray-800'; // 預設使用灰色作為基礎顏色
+        let icon = "👍";
+
+        const condition = weatherData.condition_zh || '';
+        const tempMatch = (weatherData.temp_c || 'N/A').match(/(\d+)/);
+        const temp = tempMatch ? parseInt(tempMatch[1], 10) : null;
+        const precipMatch = (weatherData.precipitation_chance || 'N/A').match(/(\d+)/);
+        const precip = precipMatch ? parseInt(precipMatch[1], 10) : 0;
+
+        // 1. 降雨建議 (優先級最高)
+        if (precip >= 40 || condition.includes('雨') || condition.includes('雷')) {
+            advice = "🌧️ **下雨機率高！** 建議您隨身攜帶 **雨傘或雨衣**。";
+            color = 'border-rainy bg-rainy/10 text-rainy'; // 藍色 for 雨天
+            icon = "☂️";
+        } 
+        // 2. 炎熱建議
+        else if (temp && temp >= 30 && (condition.includes('晴') || condition.includes('太陽'))) {
+            advice = "☀️ **天氣炎熱且陽光強烈！** 請記得使用 **防曬乳、戴帽子和太陽眼鏡**，並多補充水分。";
+            color = 'border-sunny bg-sunny/10 text-sunny'; // 黃色 for 晴熱
+            icon = "🧴";
+        }
+        // 3. 寒冷建議
+        else if (temp && temp < 15) {
+            advice = "🥶 **氣溫較低。** 建議您添加 **保暖外套或圍巾**，注意保暖。";
+            color = 'border-primary-blue bg-primary-blue/10 text-primary-blue'; // 深藍色 for 寒冷
+            icon = "🧣";
+        } 
+        // 4. 一般晴朗
+        else if (condition.includes('晴') || condition.includes('太陽')) {
+             advice = "😄 **天氣晴朗，陽光正好！** 建議攜帶 **太陽眼鏡**，享受戶外活動。";
+             color = 'border-sunny bg-sunny/10 text-sunny';
+             icon = "🕶️";
+        }
+        
+        return { advice: `${icon} ${advice}`, color };
+    }
+
+
+    /**
+     * 處理點擊按鈕的流程
+     */
+    async function handleCheckWeather() {
+        // 重置 UI 狀態
+        checkWeatherBtn.disabled = true;
+        loadingIndicator.classList.remove('hidden');
+        resultContainer.classList.add('hidden');
+        messageBox.classList.add('hidden');
+        loadingIndicator.querySelector('p').textContent = '正在獲取位置並查詢天氣數據...';
+
+        let locationString = "";
+
+        try {
+            // 步驟 1: 取得地理位置
+            locationString = await getLocation();
+            loadingIndicator.querySelector('p').textContent = '已取得位置，正在查詢天氣數據...';
+
+            // 步驟 2: 查詢天氣數據
+            const weatherData = await fetchWeather(locationString);
+
+            // 步驟 3: 處理數據並更新 UI
+            const { advice, color } = generateAdvice(weatherData);
+
+            locationText.textContent = weatherData.location || 'N/A';
+            conditionText.textContent = weatherData.condition_zh || 'N/A';
+            tempText.textContent = weatherData.temp_c || 'N/A';
+            precipText.textContent = weatherData.precipitation_chance || 'N/A';
+            
+            // 更新建議框樣式
+            // 由於 Tailwind CSS 的動態類名在純 HTML/JS 中可能有限制，我們確保顏色變量正確套用
+            adviceBox.className = `advice-box p-4 mt-6 rounded-lg font-medium transition duration-500 ${color}`;
+            adviceText.innerHTML = advice;
+            
+            // 顯示結果
+            resultContainer.classList.remove('hidden');
+
+        } catch (error) {
+            console.error("應用程式執行錯誤:", error);
+            // 顯示使用者友好的錯誤訊息
+            showMessage(error.message || '無法獲取天氣資訊，請檢查網路或地理位置權限。', 'error');
+        } finally {
+            // 恢復按鈕狀態
+            checkWeatherBtn.disabled = false;
+            loadingIndicator.classList.add('hidden');
+        }
+    }
+
+    // 設置事件監聽器
+    checkWeatherBtn.addEventListener('click', handleCheckWeather);
+
+</script>
+</body>
+</html>
